@@ -109,7 +109,6 @@ class BoringViewCoordinator: ObservableObject {
     @Published var optionKeyPressed: Bool = true
     private var accessibilityObserver: Any?
     private var hudReplacementCancellable: AnyCancellable?
-    private var passiveHUDCancellable: AnyCancellable?
 
     private init() {
         // Perform migration from name-based to UUID-based storage
@@ -171,19 +170,6 @@ class BoringViewCoordinator: ObservableObject {
                 }
             }
 
-        // Observe future mode changes; CombineLatest drops Defaults' synchronous initial emission.
-        passiveHUDCancellable = Defaults.publisher(
-            keys: [.showNotchHUD, .hudReplacement],
-            options: []
-        )
-        .receive(on: RunLoop.main)
-        .sink { [weak self] _ in
-            self?.updatePassiveHUDMonitoring(
-                showNotchHUD: Defaults[.showNotchHUD],
-                hudReplacement: Defaults[.hudReplacement]
-            )
-        }
-
         Task { @MainActor in
             helloAnimationRunning = firstLaunch
 
@@ -195,66 +181,53 @@ class BoringViewCoordinator: ObservableObject {
                     await MediaKeyInterceptor.shared.start(promptIfNeeded: false)
                 }
             }
-
-            updatePassiveHUDMonitoring(
-                showNotchHUD: Defaults[.showNotchHUD],
-                hudReplacement: Defaults[.hudReplacement]
-            )
         }
     }
     
-    private func updatePassiveHUDMonitoring(showNotchHUD: Bool, hudReplacement: Bool) {
-        if showNotchHUD && !hudReplacement {
-            BrightnessManager.shared.startPassiveMonitoring()
-            KeyboardBacklightManager.shared.startPassiveMonitoring()
-        } else {
-            BrightnessManager.shared.stopPassiveMonitoring()
-            KeyboardBacklightManager.shared.stopPassiveMonitoring()
-        }
-    }
+    private static let sneakPeekDecoder = JSONDecoder()
+    private static let sneakPeekNumberFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.numberStyle = .decimal
+        return formatter
+    }()
 
     @objc func sneakPeekEvent(_ notification: Notification) {
-        let decoder = JSONDecoder()
-        if let decodedData = try? decoder.decode(
-            SharedSneakPeek.self, from: notification.userInfo?.first?.value as! Data)
-        {
-            let contentType =
-                decodedData.type == "brightness"
-                ? SneakContentType.brightness
-                : decodedData.type == "volume"
-                    ? SneakContentType.volume
-                    : decodedData.type == "backlight"
-                        ? SneakContentType.backlight
-                        : decodedData.type == "mic"
-                            ? SneakContentType.mic : SneakContentType.brightness
-
-            let formatter = NumberFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.numberStyle = .decimal
-            let value = CGFloat((formatter.number(from: decodedData.value) ?? 0.0).floatValue)
-            let icon = decodedData.icon
-
-            print("Decoded: \(decodedData), Parsed value: \(value)")
-
-            toggleSneakPeek(status: decodedData.show, type: contentType, value: value, icon: icon)
-
-        } else {
+        guard let data = notification.userInfo?.first?.value as? Data,
+              let decodedData = try? Self.sneakPeekDecoder.decode(SharedSneakPeek.self, from: data)
+        else {
             print("Failed to decode JSON data")
+            return
         }
+
+        let contentType: SneakContentType
+        switch decodedData.type {
+        case "brightness": contentType = .brightness
+        case "volume": contentType = .volume
+        case "backlight": contentType = .backlight
+        case "mic": contentType = .mic
+        default: contentType = .brightness
+        }
+
+        let value = CGFloat((Self.sneakPeekNumberFormatter.number(from: decodedData.value) ?? 0.0).floatValue)
+        let icon = decodedData.icon
+
+        toggleSneakPeek(status: decodedData.show, type: contentType, value: value, icon: icon)
     }
 
     func toggleSneakPeek(
         status: Bool, type: SneakContentType, duration: TimeInterval = 1.5, value: CGFloat = 0,
         icon: String = ""
     ) {
-        sneakPeekDuration = duration
         if type != .music {
             // close()
             if !Defaults[.hudReplacement] && !Defaults[.showNotchHUD] {
                 return
             }
         }
+        let resolvedDuration = (type == .music && status && duration == 1.5) ? 3.0 : duration
         Task { @MainActor in
+            self.sneakPeekDuration = resolvedDuration
             withAnimation(.smooth) {
                 self.sneakPeek.show = status
                 self.sneakPeek.type = type
@@ -313,19 +286,32 @@ class BoringViewCoordinator: ObservableObject {
         }
     }
 
+    func rescheduleSneakPeekHide(for type: SneakContentType, after duration: TimeInterval) {
+        guard sneakPeek.show, sneakPeek.type == type else { return }
+        scheduleSneakPeekHide(after: duration)
+    }
+
+    private func scheduleExpandingViewHide(after duration: TimeInterval, for type: SneakContentType) {
+        expandingViewTask?.cancel()
+        expandingViewTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard let self = self, !Task.isCancelled else { return }
+            self.toggleExpandingView(status: false, type: type)
+        }
+    }
+
+    func rescheduleExpandingViewHide(for type: SneakContentType, after duration: TimeInterval) {
+        guard expandingView.show, expandingView.type == type else { return }
+        scheduleExpandingViewHide(after: duration, for: type)
+    }
+
     private var expandingViewTask: Task<Void, Never>?
 
     @Published var expandingView: ExpandedItem = .init() {
         didSet {
             if expandingView.show {
-                expandingViewTask?.cancel()
                 let duration: TimeInterval = (expandingView.type == .download ? 2 : 3)
-                let currentType = expandingView.type
-                expandingViewTask = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(duration))
-                    guard let self = self, !Task.isCancelled else { return }
-                    self.toggleExpandingView(status: false, type: currentType)
-                }
+                scheduleExpandingViewHide(after: duration, for: expandingView.type)
             } else {
                 expandingViewTask?.cancel()
             }

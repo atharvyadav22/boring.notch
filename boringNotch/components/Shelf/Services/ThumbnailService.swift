@@ -10,10 +10,38 @@ import AppKit
 import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
+private final class CachedThumbnail: NSObject {
+    let key: String
+    let image: NSImage
+
+    init(key: String, image: NSImage) {
+        self.key = key
+        self.image = image
+    }
+}
+
+private final class ThumbnailCacheEvictionDelegate: NSObject, NSCacheDelegate {
+    func cache(_ cache: NSCache<AnyObject, AnyObject>, willEvictObject obj: Any) {
+        guard let entry = obj as? CachedThumbnail else { return }
+        let key = entry.key
+        Task {
+            await ThumbnailService.shared.pruneEvictedKey(key)
+        }
+    }
+}
+
 actor ThumbnailService {
     static let shared = ThumbnailService()
 
-    private var cache: [String: NSImage] = [:]
+    private let evictionDelegate = ThumbnailCacheEvictionDelegate()
+    private lazy var cache: NSCache<NSString, CachedThumbnail> = {
+        let cache = NSCache<NSString, CachedThumbnail>()
+        cache.countLimit = 40
+        cache.totalCostLimit = 8 * 1024 * 1024
+        cache.delegate = evictionDelegate
+        return cache
+    }()
+    private var cacheKeys: Set<String> = []
     private var pendingRequests: [String: Task<NSImage?, Never>] = [:]
     private let thumbnailGenerator = QLThumbnailGenerator.shared
 
@@ -22,8 +50,8 @@ actor ThumbnailService {
     func thumbnail(for url: URL, size: CGSize) async -> NSImage? {
         let cacheKey = "\(url.path)_\(size.width)x\(size.height)"
         
-        if let cached = cache[cacheKey] {
-            return cached
+        if let cached = cache.object(forKey: cacheKey as NSString) {
+            return cached.image
         }
         
         if let pending = pendingRequests[cacheKey] {
@@ -33,7 +61,10 @@ actor ThumbnailService {
         let task = Task<NSImage?, Never> {
             let thumbnail = await generateQuickLookThumbnail(for: url, size: size)
             if let thumbnail = thumbnail {
-                cache[cacheKey] = thumbnail
+                let cost = thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                    .map { $0.bytesPerRow * $0.height } ?? 0
+                cache.setObject(CachedThumbnail(key: cacheKey, image: thumbnail), forKey: cacheKey as NSString, cost: cost)
+                cacheKeys.insert(cacheKey)
             }
             pendingRequests[cacheKey] = nil
             return thumbnail
@@ -44,11 +75,22 @@ actor ThumbnailService {
     }
     
     func clearCache() {
-        cache.removeAll()
+        cache.removeAllObjects()
+        cacheKeys.removeAll()
     }
     
     func clearCache(for url: URL) {
-        cache = cache.filter { !$0.key.starts(with: url.path) }
+        let matchingKeys = cacheKeys.filter { $0.hasPrefix(url.path) }
+        for key in matchingKeys {
+            cache.removeObject(forKey: key as NSString)
+            cacheKeys.remove(key)
+        }
+    }
+
+    fileprivate func pruneEvictedKey(_ key: String) {
+        if cache.object(forKey: key as NSString) == nil {
+            cacheKeys.remove(key)
+        }
     }
     
     // MARK: - Private Methods

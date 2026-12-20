@@ -25,8 +25,10 @@ extension NSImage {
                 return
             }
             
-            let width = cgImage.width
-            let height = cgImage.height
+            // Downsample to a tiny bitmap instead of allocating full-resolution RGBA buffers.
+            let sampleSize = 32
+            let width = sampleSize
+            let height = sampleSize
             let totalPixels = width * height
             
             guard let context = CGContext(data: nil,
@@ -42,6 +44,7 @@ extension NSImage {
                 return
             }
             
+            context.interpolationQuality = .low
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
             
             guard let data = context.data else {

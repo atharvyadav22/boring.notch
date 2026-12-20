@@ -61,7 +61,7 @@ struct SystemEventIndicatorModifier: View {
             if (eventType != .mic) {
                 DraggableProgressBar(value: $value)
                 if Defaults[.showClosedNotchHUDPercentage] {
-                    Text("\(Int(value * 100))%")
+                    Text("\(Int((value * 100).rounded()))%")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white)
                         .monospacedDigit()
@@ -113,11 +113,17 @@ struct DraggableProgressBar: View {
                         .fill(
                             Defaults[.enableGradient] ?
                                 AnyShapeStyle(LinearGradient(
-                                    colors: Defaults[.systemEventIndicatorUseAccent] ?
-                                        [Color.effectiveAccent, Color.effectiveAccent.ensureMinimumBrightness(factor: 0.2)] :
-                                        [Color.white, Color.white.opacity(0.2)],
-                                    startPoint: .trailing,
-                                    endPoint: .leading
+                                    stops: Defaults[.systemEventIndicatorUseAccent] ? [
+                                        .init(color: Color.effectiveAccent.opacity(0.55), location: 0.0),
+                                        .init(color: Color.effectiveAccent.opacity(0.88), location: 0.55),
+                                        .init(color: Color.effectiveAccent.ensureMinimumBrightness(factor: 0.9), location: 1.0),
+                                    ] : [
+                                        .init(color: Color.white.opacity(0.45), location: 0.0),
+                                        .init(color: Color.white.opacity(0.82), location: 0.55),
+                                        .init(color: Color.white, location: 1.0),
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
                                 )) :
                                 AnyShapeStyle(Defaults[.systemEventIndicatorUseAccent] ? Color.effectiveAccent : Color.white)
                         )

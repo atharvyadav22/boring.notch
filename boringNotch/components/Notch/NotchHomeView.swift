@@ -41,18 +41,19 @@ struct AlbumArtView: View {
     private var albumArtBackground: some View {
         Image(nsImage: musicManager.albumArt)
             .resizable()
-            .clipped()
+            .aspectRatio(1, contentMode: .fit)
             .clipShape(
                 RoundedRectangle(
                     cornerRadius: Defaults[.cornerRadiusScaling]
                         ? MusicPlayerImageSizes.cornerRadiusInset.opened
                         : MusicPlayerImageSizes.cornerRadiusInset.closed)
             )
-            .aspectRatio(1, contentMode: .fit)
-            .scaleEffect(x: 1.3, y: 1.4)
+            .scaleEffect(x: 1.6, y: 3.0)
             .rotationEffect(.degrees(92))
-            .blur(radius: 40)
-            .opacity(musicManager.isPlaying ? 0.5 : 0)
+            .offset(x: 82)
+            .saturation(1.65)
+            .blur(radius: 58)
+            .opacity(musicManager.isPlaying ? 0.52 : 0)
     }
 
     private var albumArtButton: some View {
@@ -154,7 +155,7 @@ struct MusicControlsView: View {
             )
             .fontWeight(.medium)
             if Defaults[.enableLyrics] {
-                TimelineView(.animation(minimumInterval: 0.25)) { timeline in
+                TimelineView(.animation(minimumInterval: 0.5, paused: !(musicManager.isPlaying && !musicManager.syncedLyrics.isEmpty))) { timeline in
                     let currentElapsed: Double = {
                         guard musicManager.isPlaying else { return musicManager.elapsedTime }
                         let delta = timeline.date.timeIntervalSince(musicManager.timestampDate)
@@ -190,7 +191,7 @@ struct MusicControlsView: View {
     }
 
     private var musicSlider: some View {
-        TimelineView(.animation(minimumInterval: musicManager.playbackRate > 0 ? 0.1 : nil)) { timeline in
+        TimelineView(.animation(minimumInterval: 0.1, paused: !(musicManager.isPlaying && musicManager.playbackRate > 0))) { timeline in
             MusicSliderView(
                 sliderValue: $sliderValue,
                 duration: $musicManager.songDuration,
@@ -227,15 +228,7 @@ struct MusicControlsView: View {
             MusicControlButton.maxSlotCount
         )
         let padded = slotConfig.padded(to: sanitizedLimit, filler: .none)
-        let result = Array(padded.prefix(sanitizedLimit))
-        // Hide edge slots when space is tight alongside calendar/camera
-        let isTightWithCalendar = Defaults[.showCalendar] && vm.notchSize.width < 500
-        let shouldHideEdges = (Defaults[.showCalendar] && Defaults[.showMirror] && webcamManager.cameraAvailable && vm.isCameraExpanded) || isTightWithCalendar
-        if shouldHideEdges && result.count >= 5 {
-            return Array(result.dropFirst().dropLast())
-        }
-
-        return result
+        return Array(padded.prefix(sanitizedLimit))
     }
 
     @ViewBuilder
@@ -441,22 +434,8 @@ struct NotchHomeView: View {
     }
 
     private var mainContent: some View {
-        HStack(alignment: .top, spacing: (shouldShowCamera && Defaults[.showCalendar]) ? 10 : 15) {
+        HStack(alignment: .top, spacing: 15) {
             MusicPlayerView(albumArtNamespace: albumArtNamespace)
-
-            if Defaults[.showCalendar] {
-                let baseCalendarWidth: CGFloat = shouldShowCamera ? 170 : 215
-                let calendarWidth: CGFloat = vm.notchSize.width < 560
-                    ? min(baseCalendarWidth, max(120, vm.notchSize.width * 0.34))
-                    : baseCalendarWidth
-                CalendarView()
-                    .frame(width: calendarWidth)
-                    .onHover { isHovering in
-                        vm.isHoveringCalendar = isHovering
-                    }
-                    .environmentObject(vm)
-                    .transition(.opacity)
-            }
 
             if shouldShowCamera {
                 CameraPreviewView(webcamManager: webcamManager)
@@ -495,6 +474,7 @@ struct MusicSliderView: View {
                     : Defaults[.sliderColor] == SliderColorEnum.accent ? .effectiveAccent : .white,
                 dragging: $dragging,
                 lastDragged: $lastDragged,
+                smoothProgress: isPlaying,
                 onValueChange: onValueChange
             )
             .frame(height: 10, alignment: .center)
@@ -510,6 +490,11 @@ struct MusicSliderView: View {
                     ? Color(nsColor: color).ensureMinimumBrightness(factor: 0.6) : .gray
             )
             .font(.caption)
+        }
+        .onAppear {
+            if !dragging {
+                sliderValue = MusicManager.shared.estimatedPlaybackPosition(at: currentDate)
+            }
         }
         .onChange(of: currentDate) {
            guard !dragging, timestampDate.timeIntervalSince(lastDragged) > -1 else { return }
@@ -537,6 +522,7 @@ struct CustomSlider: View {
     var color: Color = .white
     @Binding var dragging: Bool
     @Binding var lastDragged: Date
+    var smoothProgress: Bool = false
     var onValueChange: ((Double) -> Void)?
     var onDragChange: ((Double) -> Void)?
 
@@ -557,6 +543,7 @@ struct CustomSlider: View {
                 Rectangle()
                     .fill(color)
                     .frame(width: filledTrackWidth, height: height)
+                    .animation(smoothProgress && !dragging ? .linear(duration: 0.1) : nil, value: filledTrackWidth)
             }
             .cornerRadius(height / 2)
             .frame(height: 10)

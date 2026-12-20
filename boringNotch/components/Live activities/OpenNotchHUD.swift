@@ -73,7 +73,7 @@ struct OpenNotchHUD: View {
             
             // Percentage Text
             if type != .mic && shouldShowPercentage {
-                Text("\(Int(value * 100))%")
+                Text("\(Int((value * 100).rounded()))%")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.gray)
                     .monospacedDigit()

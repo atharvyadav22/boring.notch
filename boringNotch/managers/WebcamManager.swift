@@ -171,14 +171,8 @@ class WebcamManager: NSObject, ObservableObject {
                 }
                 
                 session.beginConfiguration()
-                session.sessionPreset = .high
+                session.sessionPreset = .medium
                 session.addInput(videoInput)
-                
-                let videoOutput = AVCaptureVideoDataOutput()
-                videoOutput.setSampleBufferDelegate(nil, queue: nil)
-                if session.canAddOutput(videoOutput) {
-                    session.addOutput(videoOutput)
-                }
                 session.commitConfiguration()
                 
                 self.captureSession = session

@@ -57,6 +57,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
 
     private var lastMusicItem:
         (title: String, artist: String, album: String, duration: TimeInterval, artworkData: Data?)?
+    private static let isoFormatter = ISO8601DateFormatter()
 
     // MARK: - Media Remote Functions
     private let mediaRemoteBundle: CFBundle
@@ -268,14 +269,15 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
 
         if let artworkDataString = payload.artworkData {
             newPlaybackState.artwork = Data(
-                base64Encoded: artworkDataString.trimmingCharacters(in: .whitespacesAndNewlines)
+                base64Encoded: artworkDataString,
+                options: .ignoreUnknownCharacters
             )
         } else if !diff {
             newPlaybackState.artwork = nil
         }
 
         if let dateString = payload.timestamp,
-           let date = ISO8601DateFormatter().date(from: dateString) {
+           let date = Self.isoFormatter.date(from: dateString) {
             newPlaybackState.lastUpdated = date
         } else if !diff {
             newPlaybackState.lastUpdated = Date()
@@ -293,7 +295,10 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         
         newPlaybackState.volume = payload.volume ?? (diff ? self.playbackState.volume : 0.5)
         
-        self.playbackState = newPlaybackState
+        let updatedState = newPlaybackState
+        await MainActor.run {
+            self.playbackState = updatedState
+        }
         
         // Fetch favorite state for supported apps asynchronously
         // await fetchFavoriteStateIfSupported()
@@ -318,7 +323,10 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
              if let result = try? await AppleScriptHelper.execute(script) {
                  var updated = self.playbackState
                  updated.isFavorite = result.booleanValue
-                 self.playbackState = updated
+                 let finalState = updated
+                 await MainActor.run {
+                     self.playbackState = finalState
+                 }
              }
          }
      }
@@ -350,7 +358,8 @@ struct NowPlayingPayload: Codable {
 actor JSONLinesPipeHandler {
     private let pipe: Pipe
     private let fileHandle: FileHandle
-    private var buffer = ""
+    private let decoder = JSONDecoder()
+    private var buffer = Data()
     
     init() {
         self.pipe = Pipe()
@@ -362,54 +371,43 @@ actor JSONLinesPipeHandler {
     }
     
     func readJSONLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async {
-        do {
-            try await self.processLines(as: type) { decodedObject in
-                await onLine(decodedObject)
-            }
-        } catch {
-            print("Error processing JSON stream: \(error)")
-        }
+        await processLines(as: type, onLine: onLine)
     }
     
-    private func processLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async throws {
-        while true {
-            let data = try await readData()
-            guard !data.isEmpty else { break }
-            
-            if let chunk = String(data: data, encoding: .utf8) {
-                buffer.append(chunk)
-                
-                while let range = buffer.range(of: "\n") {
-                    let line = String(buffer[..<range.lowerBound])
-                    buffer = String(buffer[range.upperBound...])
-                    
-                    if !line.isEmpty {
-                        await processJSONLine(line, as: type, onLine: onLine)
-                    }
-                }
-            }
-        }
-    }
-    
-    private func processJSONLine<T: Decodable>(_ line: String, as type: T.Type, onLine: @escaping (T) async -> Void) async {
-        guard let data = line.data(using: .utf8) else {
-            return
-        }
-        do {
-            let decodedObject = try JSONDecoder().decode(T.self, from: data)
-            await onLine(decodedObject)
-        } catch {
-            // Ignore lines that can't be decoded
-        }
-    }
-    
-    private func readData() async throws -> Data {
-        return try await withCheckedThrowingContinuation { continuation in
-            
+    private func processLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async {
+        let stream = AsyncStream<Data> { continuation in
             fileHandle.readabilityHandler = { handle in
                 let data = handle.availableData
-                handle.readabilityHandler = nil
-                continuation.resume(returning: data)
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                    continuation.finish()
+                } else {
+                    continuation.yield(data)
+                }
+            }
+            continuation.onTermination = { [fileHandle] _ in
+                fileHandle.readabilityHandler = nil
+            }
+        }
+
+        let newline: UInt8 = 0x0A
+        for await chunk in stream {
+            buffer.append(chunk)
+            var searchStart = buffer.startIndex
+            while let newlineIndex = buffer[searchStart...].firstIndex(of: newline) {
+                let lineData = buffer[searchStart..<newlineIndex]
+                searchStart = buffer.index(after: newlineIndex)
+
+                if !lineData.isEmpty,
+                   let decodedObject = try? decoder.decode(T.self, from: lineData) {
+                    await onLine(decodedObject)
+                }
+            }
+
+            if searchStart == buffer.endIndex {
+                buffer.removeAll(keepingCapacity: true)
+            } else if searchStart > buffer.startIndex {
+                buffer.removeSubrange(buffer.startIndex..<searchStart)
             }
         }
     }

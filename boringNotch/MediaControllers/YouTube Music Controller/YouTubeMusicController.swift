@@ -322,11 +322,13 @@ final class YouTubeMusicController: MediaControllerProtocol {
         
         stopPeriodicUpdates()
         
-        updateTimer = Timer.scheduledTimer(withTimeInterval: configuration.updateInterval, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: configuration.updateInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 await self?.updatePlaybackInfo()
             }
         }
+        timer.tolerance = min(1.0, configuration.updateInterval * 0.2)
+        updateTimer = timer
     }
     
     private func stopPeriodicUpdates() {

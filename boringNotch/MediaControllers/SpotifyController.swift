@@ -68,9 +68,7 @@ class SpotifyController: MediaControllerProtocol {
     func pause() async { await executeCommand("pause") }
     func togglePlay() async { await executeCommand("playpause") }
     func nextTrack() async { await executeCommand("next track") }
-    func previousTrack() async {
-        await executeAndRefresh("previous track")
-    }
+    func previousTrack() async { await executeCommand("previous track") }
     
     func seek(to time: Double) async {
         await executeAndRefresh("set player position to \(time)")
